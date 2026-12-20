@@ -15,7 +15,7 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
     // ---- every voice on every kit: makes sound, stays finite, dies away
-    for (int kit = 0; kit < 3; ++kit)
+    for (int kit = 0; kit < 4; ++kit)
     {
         bool ok = true; juce::String bad;
         for (int v = 0; v < numVoices; ++v)
@@ -246,5 +246,48 @@ int main()
         for (int i = 0; i < 32; ++i) std::cout << "    " << padLabel (i) << "  " << p->getPad (i).samplePath.fromLastOccurrenceOf ("/", false, false) << "\n";
     }
     std::cout << (fails == 0 ? "ALL PASSED" : "FAILURES: " + std::to_string (fails)) << "\n";
+    // ---- soulful house sounds: every new source plays, stays finite, sits at a sensible level and ends after release
+    {
+        const int srcs[] { srcRhodes, srcSoulPiano, srcGospelOrgan, srcSoulPad, srcVocal, srcSoulBass, srcSnap, srcBongoHi, srcBongoLo, srcSoulClap };
+        const char* renderDir = std::getenv ("VEGA_RENDER_DIR");
+        bool ok = true; juce::String bad, levels;
+        for (int src : srcs)
+        {
+            Voice vo; vo.type = src; vo.sr = fs; vo.kit = KSoul; vo.chord = isBass (src) ? chSingle : chMin9; vo.trigger (0.9f);
+            const int holdLen = (int) (fs * 1.2);
+            float pk = 0; double e = 0; int n = 0; bool finite = true;
+            juce::AudioBuffer<float> wav (2, (int) fs * 12);
+            for (int i = 0; i < (int) fs * 12 && vo.active; ++i)
+            {
+                if (i == holdLen) vo.release();
+                const float y = vo.next() * vo.vel, sd = vo.sideR * vo.vel;
+                if (! std::isfinite (y) || ! std::isfinite (sd)) { finite = false; break; }
+                pk = std::max (pk, std::max (std::abs (y - sd), std::abs (y + sd))); e += (double) y * y; ++n;
+                wav.setSample (0, i, y - sd); wav.setSample (1, i, y + sd);
+            }
+            const double rms = std::sqrt (e / std::max (1, n));
+            levels << sourceName (src) << " peak " << juce::String (pk, 2) << " rms " << juce::String (rms, 3) << " " << juce::String (n / fs, 2) << "s; ";
+            if (! finite || pk < 0.1f || pk > 1.6f || vo.active) { ok = false; bad << sourceName (src) << " "; }
+            if (renderDir != nullptr)
+            {
+                juce::File f = juce::File (renderDir).getChildFile (juce::String (sourceName (src)).replaceCharacter (' ', '_') + ".wav");
+                f.deleteFile();
+                juce::WavAudioFormat fmt;
+                if (auto os = f.createOutputStream())
+                    if (auto* w = fmt.createWriterFor (os.get(), fs, 2, 24, {}, 0)) { os.release(); std::unique_ptr<juce::AudioFormatWriter> wr (w); wr->writeFromAudioSampleBuffer (wav, 0, std::max (1, n)); }
+            }
+        }
+        std::cout << "   " << levels << "\n";
+        check (ok, "soulful house sounds all play, stay finite and end after release " + bad);
+    }
+    {   // every built-in kit loads, and the soulful kits put their new sounds on the pads
+        auto p = make();
+        bool ok = (int) builtInKits().size() == 18;
+        for (int k = 0; k < (int) builtInKits().size(); ++k) { p->loadKit (k); ok &= p->getPad (0).source == srcKick; }
+        p->loadKit (16);
+        ok &= p->getPad (2).source == srcSoulClap && p->getPad (6).source == srcBongoLo && p->getPad (16).source == srcRhodes && p->getPad (24).source == srcSoulBass;
+        ok &= isMelodic (srcRhodes) && isMelodic (srcVocal) && ! isMelodic (srcSnap) && ! isMelodic (srcSample);
+        check (ok, "18 kits load; Soulful Sessions 2003 has the layered clap, bongos, Rhodes and soul bass");
+    }
     return fails == 0 ? 0 : 1;
 }

@@ -18,9 +18,15 @@ An MPC-style beat machine in the VEGA FL49 colours, built for 80s and 90s old-sc
   - Old-school percussion: cowbell, congas, tambourine, crash and clave.
   - Keys: a house organ stab (M1-style drawbars with percussion and key click), a house piano stab, and a string-machine pad. Each plays chords (m7, maj7, m9, 7, m, maj, sus4).
   - Bass: a 303-style acid bass and an 808 sub bass.
-- **12 kits:** 909 House, 808 Deep, Deep House, Chicago Jack 1986, Acid Trax 1987, Detroit 808 1988, NYC Garage 1989, Piano House 1991, Deep Jersey 1992, Organ Bump 1993, UK Garage 1997, French Filter 1998. Bank A holds the drums, and bank B holds organ and piano stabs, acid bass and sub bass in C, D#, F and G.
+- **Soulful house sounds (late 90s and 2000s), also synthesized:**
+  - Keys: Rhodes electric piano (bell tone, bark when you hit hard, stereo tremolo), warm soul piano, gospel organ with percussion and a fast Leslie, a poly-synth pad, and "aah" vocal pads (Tone moves from "ooh" to "aah").
+  - Soul bass: a round finger / synth bass.
+  - Percussion: finger snap, bongo hi and lo, and a 2000s layered clap.
+  - The **Soul** drum machine: a rounder kick with a soft beater, and darker hats that open up the harder you hit them.
+  - New chords: maj9, m11, 9 and 6/9.
+- **18 kits:** 909 House, 808 Deep, Deep House, Chicago Jack 1986, Acid Trax 1987, Detroit 808 1988, NYC Garage 1989, Piano House 1991, Deep Jersey 1992, Organ Bump 1993, UK Garage 1997, French Filter 1998, and the soulful kits **NY Soul 1995**, **Jersey Gospel 1996**, **Deep Soul 1998**, **Late Night Rhodes 1999**, **Soulful Sessions 2003** and **Afro Soul 2006**. Bank A holds the drums. Bank B holds the keys and basses in C, D#, F and G: organ and piano stabs, acid bass and sub bass, and in the soulful kits Rhodes, soul piano, gospel organ, pads, vocal aahs and soul bass.
 - **Your own samples:** WAV, AIFF, FLAC, MP3 and OGG, even straight out of a .zip (no need to unzip). Drag them from the browser onto a pad or a grid row, or right-click a pad and choose **Load sample...**.
-- **Browser** with **80s / 90s / House / Deep House / Acid / Techno / Garage / Loops** filters. It reads your *Documents\Vega Drums Kits* folder, plus any sample packs in *Downloads* (MusicRadar SampleRadar zips, for example). Click a sample to hear it. Double-click a pack to **auto-kit** it: kicks, snares, claps and hats go to bank A by file name, and basses, pads, keys and loops go to bank B. Right-click a pack to load it into banks C+D, E+F or G+H instead.
+- **Browser** with **80s / 90s / 00s / House / Deep House / Soulful / Acid / Techno / Garage / Loops** filters. It reads your *Documents\Vega Drums Kits* folder, plus any sample packs in *Downloads* (MusicRadar SampleRadar zips, for example). Click a sample to hear it. Double-click a pack to **auto-kit** it: kicks, snares, claps and hats go to bank A by file name, and basses, pads, keys and loops go to bank B. Right-click a pack to load it into banks C+D, E+F or G+H instead.
 - **Drum grid:**
   - 8 sequences of 1-8 bars.
   - Click to add a hit, drag to move it, and drag the right edge to make keys and bass notes longer.

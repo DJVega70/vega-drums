@@ -45,13 +45,15 @@ struct PadSound
         if (! isMelodic (source)) return n;
         static const char* notes[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         const juce::String root = notes[((juce::roundToInt (tune) % 12) + 12) % 12];
-        if (source == srcAcidBass || source == srcSubBass) return n + " " + root;
-        return n.upToFirstOccurrenceOf (" ", false, false) + " " + root + (chord == chSingle ? juce::String() : juce::String (chordName (chord)));
+        if (isBass (source)) return n + " " + root;
+        const juce::String shortName = source == srcSoulPiano ? "PIANO" : source == srcSoulPad ? "PAD" : source == srcVocal ? "AAH"
+                                     : n.upToFirstOccurrenceOf (" ", false, false);
+        return shortName + " " + root + (chord == chSingle ? juce::String() : juce::String (chordName (chord)));
     }
 };
 
 // ---------------------------------------------------------------- built-in kits (synthesized: they ship with the plug-in)
-struct KitInfo { const char* name; const char* genres; int machine; };   // machine: 0 = 909, 1 = 808, 2 = deep
+struct KitInfo { const char* name; const char* genres; int machine; };   // machine: 0 = 909, 1 = 808, 2 = deep, 3 = soul
 inline const std::vector<KitInfo>& builtInKits()
 {
     static const std::vector<KitInfo> k {
@@ -67,6 +69,13 @@ inline const std::vector<KitInfo>& builtInKits()
         { "Organ Bump 1993",     "90s House",                0 },
         { "UK Garage 1997",      "90s Garage",               2 },
         { "French Filter 1998",  "90s House",                0 },
+        // soulful house: mid-90s New York / New Jersey, late-90s deep and soulful, 2000s soulful and Afro
+        { "NY Soul 1995",          "90s Soulful House Garage",       0 },
+        { "Jersey Gospel 1996",    "90s Soulful House Garage",       2 },
+        { "Deep Soul 1998",        "90s Soulful Deep House",         3 },
+        { "Late Night Rhodes 1999","90s Soulful Deep House",         3 },
+        { "Soulful Sessions 2003", "00s Soulful House",              3 },
+        { "Afro Soul 2006",        "00s Soulful Afro House",         3 },
     };
     return k;
 }
@@ -89,8 +98,10 @@ inline void makeKit (int kit, std::array<PadSound, numPads>& pads)
     {
         auto& p = pads[(size_t) (16 + i)];
         p.source = src; p.chord = chord; p.tune = tune; p.oneShot = false; p.name = nm;
-        p.level = src == srcSubBass ? 0.42f : src == srcAcidBass ? 0.38f : src == srcOrgan ? 0.45f : 0.5f;
-        p.decay = src == srcOrgan ? 0.15f : src == srcPiano ? 0.45f : 0.5f;
+        p.level = src == srcSubBass ? 0.42f : src == srcAcidBass ? 0.38f : src == srcOrgan ? 0.45f : src == srcSoulBass ? 0.45f
+                : src == srcGospelOrgan ? 0.42f : src == srcVocal ? 0.4f : src == srcSoulPad ? 0.42f : 0.5f;
+        p.decay = src == srcOrgan ? 0.15f : src == srcPiano ? 0.45f : src == srcRhodes ? 0.45f : src == srcSoulPiano ? 0.4f
+                : src == srcGospelOrgan ? 0.2f : 0.5f;
     };
     const float roots[4] { 0, 3, 5, 7 };     // C, D#, F, G
     for (int i = 0; i < 4; ++i)
@@ -114,6 +125,46 @@ inline void makeKit (int kit, std::array<PadSound, numPads>& pads)
         case 9:  for (int i = 0; i < 4; ++i) { pads[(size_t) (16 + i)].chord = chDom7; pads[(size_t) (16 + i)].tone = 0.7f; } break;
         case 10: pads[1].tune = 2; pads[4].decay = 0.3f; for (int i = 12; i < 16; ++i) pads[(size_t) (16 + i)].decay = 0.25f; break;
         case 11: for (int i = 0; i < 4; ++i) { pads[(size_t) (16 + i)].source = srcStrings; pads[(size_t) (16 + i)].chord = chDom7; } break;
+        default: break;
+    }
+    if (kit < 12) return;
+    // ---- soulful house kits: bank B is four rows of four (roots C, D#, F, G), bank A swaps in soul percussion
+    auto row = [&] (int r, int src, int chord)
+    {
+        for (int i = 0; i < 4; ++i) key (r * 4 + i, src, isBass (src) ? chSingle : chord, roots[i]);
+    };
+    auto drum = [&] (int pad, int src, float level = 0.75f, float decay = 0.5f, float tone = 0.5f)
+    {
+        auto& p = pads[(size_t) pad]; p = PadSound {}; p.source = src; p.level = level; p.decay = decay; p.tone = tone;
+    };
+    switch (kit)
+    {
+        case 12:   // NY Soul 1995: 909 drums, gospel organ stabs, piano m9, round bass
+            row (0, srcGospelOrgan, chMin7); row (1, srcSoulPiano, chMin9); row (2, srcSoulBass, chSingle); row (3, srcSubBass, chSingle);
+            drum (15, srcSnap); pads[4].tone = 0.45f; pads[0].decay = 0.55f;
+            break;
+        case 13:   // Jersey Gospel 1996: deep drums, gospel organ 9ths, piano maj9, bass, vocal pads
+            row (0, srcGospelOrgan, chDom9); row (1, srcSoulPiano, chMaj9); row (2, srcSoulBass, chSingle); row (3, srcVocal, chMin7);
+            drum (15, srcSnap); drum (9, srcShaker, 0.6f, 0.4f, 0.4f);
+            break;
+        case 14:   // Deep Soul 1998: round kick, dark hats, Rhodes m9, poly pad, bass
+            row (0, srcRhodes, chMin9); row (1, srcSoulPad, chMin9); row (2, srcSoulBass, chSingle); row (3, srcSubBass, chSingle);
+            drum (15, srcSnap); drum (9, srcShaker, 0.55f, 0.45f, 0.35f);
+            break;
+        case 15:   // Late Night Rhodes 1999: Rhodes maj9 and m11, vocal aahs, bass
+            row (0, srcRhodes, chMaj9); row (1, srcRhodes, chMin11); row (2, srcVocal, chMin9); row (3, srcSoulBass, chSingle);
+            drum (15, srcSnap); drum (2, srcSnap, 0.7f); pads[0].decay = 0.6f;
+            break;
+        case 16:   // Soulful Sessions 2003: layered clap, bongos, Rhodes, piano, bass, pad
+            row (0, srcRhodes, chMin9); row (1, srcSoulPiano, chMin7); row (2, srcSoulBass, chSingle); row (3, srcSoulPad, chMaj9);
+            drum (2, srcSoulClap, 0.8f); drum (6, srcBongoLo); drum (7, srcBongoHi); drum (15, srcSnap);
+            pads[0].level = 0.95f;
+            break;
+        case 17:   // Afro Soul 2006: bongos and congas up front, Rhodes m11, pad, vocal aahs, bass
+            row (0, srcRhodes, chMin11); row (1, srcSoulPad, chMin9); row (2, srcVocal, chMin7); row (3, srcSoulBass, chSingle);
+            drum (2, srcSoulClap, 0.75f); drum (6, srcBongoLo, 0.8f); drum (7, srcBongoHi, 0.8f); drum (15, srcSnap);
+            pads[11].level = pads[12].level = 0.85f; pads[10].level = 0.55f; pads[0].level = 0.95f;
+            break;
         default: break;
     }
 }
@@ -308,6 +359,8 @@ inline juce::StringArray tagsFor (const juce::String& path)
     add ("Acid", { "acid", "303" });
     add ("Techno", { "techno", "detroit" });
     add ("Garage", { "garage" });
+    add ("Soulful", { "soul", "gospel", "rhodes", "afro", "vocal", "choir" });
+    add ("00s", { "2000s", "00s", "2001", "2002", "2003", "2004", "2005", "2006", "2007", "2008" });
     add ("Loops", { "loop", "bpm" });
     return t;
 }

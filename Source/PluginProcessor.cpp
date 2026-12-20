@@ -22,7 +22,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VegaDrumsProcessor::layout()
     StringArray seqs; for (int i = 0; i < numSequences; ++i) seqs.add ("Sequence " + String (i + 1));
     v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "pattern", 1 }, "Sequence", seqs, 0));
     StringArray kits; for (auto& k : builtInKits()) kits.add (k.name);
-    v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "kit", 1 }, "Drum Machine", StringArray { "909", "808", "Deep" }, 0));
+    v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "kit", 1 }, "Drum Machine", StringArray { "909", "808", "Deep", "Soul" }, 0));
     v.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "swing", 1 }, "Swing", NormalisableRange<float> (50, 75), 54, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float x, int) { return String (roundToInt (x)) + "%"; })));
     v.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "accent", 1 }, "Accent", NormalisableRange<float> (0, 12), 5, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float x, int) { return "+" + String (x, 1) + " dB"; })));
     v.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "humanize", 1 }, "Humanize", NormalisableRange<float> (0, 100), 10, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float x, int) { return String (roundToInt (x)) + "%"; })));

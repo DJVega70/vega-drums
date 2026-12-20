@@ -15,8 +15,11 @@ juce::Colour padColour (int source)
         case srcClosedHat: case srcOpenHat: case srcRide: case srcCrash: return juce::Colour (0xffc9a63c);
         case srcLowTom: case srcHighTom: case srcCongaHi: case srcCongaLo: return juce::Colour (0xff3fa6a0);
         case srcShaker: case srcTambourine: case srcCowbell: case srcClave: return juce::Colour (0xff5aa25a);
-        case srcOrgan: case srcPiano: case srcStrings: return juce::Colour (0xff9b59c0);
-        case srcAcidBass: case srcSubBass:          return juce::Colour (0xff3a9bb5);
+        case srcOrgan: case srcPiano: case srcStrings:
+        case srcRhodes: case srcSoulPiano: case srcGospelOrgan: case srcSoulPad: case srcVocal: return juce::Colour (0xff9b59c0);
+        case srcAcidBass: case srcSubBass: case srcSoulBass: return juce::Colour (0xff3a9bb5);
+        case srcSoulClap: case srcSnap:             return juce::Colour (0xffc97a3c);
+        case srcBongoHi: case srcBongoLo:           return juce::Colour (0xff3fa6a0);
         default:                                    return juce::Colour (0xff7d8a99);
     }
 }
@@ -375,7 +378,7 @@ public:
         auto [pg, pss] = param ("tempo");    qk[13].configure ("TEMPO (APP)", 60, 200, 124, 0.5f, pg, pss, [] (float v) { return juce::String (v, 1) + " BPM"; });
         qk[14].configure ("SEQ LENGTH", 1, maxBars, 1, 1, [this] { return (float) proc.getSequence (proc.currentSequence())->bars; },
                           [this] (float v) { editSequence ([v] (SequenceData& s) { s.bars = juce::roundToInt (v); }); }, [] (float v) { return juce::String (juce::roundToInt (v)) + (juce::roundToInt (v) == 1 ? " bar" : " bars"); });
-        auto [kg, ks] = param ("kit");       qk[15].configure ("DRUM MACHINE", 0, 2, 0, 1, kg, ks, [] (float v) { static const char* n[] { "909", "808", "Deep" }; return juce::String (n[juce::jlimit (0, 2, juce::roundToInt (v))]); });
+        auto [kg, ks] = param ("kit");       qk[15].configure ("DRUM MACHINE", 0, 3, 0, 1, kg, ks, [] (float v) { static const char* n[] { "909", "808", "Deep", "Soul" }; return juce::String (n[juce::jlimit (0, 3, juce::roundToInt (v))]); });
     }
 
     void refreshSequencePanel()
@@ -735,7 +738,7 @@ public:
             juce::PopupMenu m;
             m.addSectionHeader (padLabel (pad) + "  " + main.proc.getPad (pad).displayName());
             m.addItem (1, "Load sample..."); m.addItem (2, "Clear pad");
-            juce::PopupMenu src; for (int s = 0; s < numSources - 1; ++s) src.addItem (100 + s, sourceName (s));
+            juce::PopupMenu src; for (int s = 0; s < numSources; ++s) if (s != srcSample) src.addItem (100 + s, sourceName (s));
             m.addSubMenu ("Built-in sound", src);
             m.addItem (3, "Copy this pad to the selected pad (" + padLabel (main.selectedPad) + ")", pad != main.selectedPad);
             m.showMenuAsync (juce::PopupMenu::Options(), [this, pad] (int r)
@@ -767,7 +770,7 @@ public:
         {
             for (auto* b : { &kitsTab, &samplesTab }) { addAndMakeVisible (b); b->setRadioGroupId (77); b->setClickingTogglesState (true); b->onClick = [this] { rebuild(); }; }
             kitsTab.setToggleState (true, juce::dontSendNotification);
-            const char* tags[] { "80s", "90s", "House", "Deep House", "Acid", "Techno", "Garage", "Loops" };
+            const char* tags[] { "80s", "90s", "00s", "House", "Deep House", "Soulful", "Acid", "Techno", "Garage", "Loops" };
             for (auto t : tags) { auto* b = chips.add (new FlatButton (t, true)); b->onClick = [this] { rebuild(); }; addAndMakeVisible (b); }
             search.setTextToShowWhenEmpty ("Search", textDim);
             search.onTextChange = [this] { rebuild(); };
