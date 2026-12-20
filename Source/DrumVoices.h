@@ -77,6 +77,8 @@ struct Voice
     // settings
     float tune = 0, decay = 0.5f, tone = 0.5f; int kit = 0, chord = chMin7;
     std::shared_ptr<const SampleData> sample; double spos = 0;
+    /** sampler character for samples: 0 clean, 1 MPC60 (12-bit, 40 kHz), 2 SP-1200 (12-bit, 26.04 kHz, no interpolation), 3 MPC3000 (16-bit, warm) */
+    int crunch = 0; float holdL = 0, holdR = 0, holdPh = 1; OnePole crL, crR;
     // keys / strings / bass state
     std::array<float, 40> kph {};          // oscillator phases: 5 notes x 8 partials (or detuned saws)
     float lad[4] {}, gateEnv = 0, relMul = 1; bool held = false, releasing = false;
@@ -88,6 +90,7 @@ struct Voice
         bp1 = {}; bp2 = {}; bp3 = {};
         for (auto& z : lad) z = 0;
         held = true; releasing = false; relMul = 1; gateEnv = 0; spos = 0; fade = 1; fading = false; decayFast = false;
+        holdL = holdR = 0; holdPh = 1; crL = {}; crR = {};
     }
     void release() { held = false; }
     /** 3 ms fade-out, used when the pad is hit again while this voice still rings */
@@ -107,6 +110,30 @@ struct Voice
     static float wrap (float& ph, float inc) { ph += inc; ph -= std::floor (ph); return ph; }
     float bpG (float hz) const { return std::tan (juce::MathConstants<float>::pi * std::min (hz, (float) sr * 0.45f) / (float) sr); }
     static constexpr float twoPi = juce::MathConstants<float>::twoPi;
+
+    /** Vintage sampler character: the converter's rate and bit depth, then each machine's output stage. */
+    void sampler (float& l, float& r)
+    {
+        static constexpr float rates[] { 0.0f, 40000.0f, 26040.0f, 44100.0f };
+        static constexpr float levels[] { 0.0f, 2048.0f, 2048.0f, 32768.0f };     // 12-bit, 12-bit, 16-bit
+        const int c = juce::jlimit (1, 3, crunch);
+        holdPh += rates[c] / (float) sr;
+        if (holdPh >= 1.0f)
+        {
+            holdPh -= std::floor (holdPh);
+            if (c == 1)
+            {   // MPC60: hotter into the converter, then 12-bit -> warm grit on the tails
+                holdL = std::round (std::tanh (l * 1.2f) / 1.2f * levels[c]) / levels[c];
+                holdR = std::round (std::tanh (r * 1.2f) / 1.2f * levels[c]) / levels[c];
+            }
+            else { holdL = std::round (l * levels[c]) / levels[c]; holdR = std::round (r * levels[c]) / levels[c]; }
+        }
+        l = holdL; r = holdR;
+        if (c == 1)      { const float a = 1.0f - std::exp (-twoPi * 13000.0f / (float) sr); l = crL.lp (l, a); r = crR.lp (r, a); }      // MPC60 output filter
+        else if (c == 3) { const float a = 1.0f - std::exp (-twoPi * 17000.0f / (float) sr);                                                 // MPC3000: rounder, a touch of drive
+                           l = crL.lp (std::tanh (l * 1.35f) / 1.35f * 1.05f, a); r = crR.lp (std::tanh (r * 1.35f) / 1.35f * 1.05f, a); }
+        // SP-1200 (2): straight out, aliasing and all
+    }
 
     float next()
     {
@@ -389,8 +416,11 @@ struct Voice
                 const int i0 = (int) spos; const float fr = (float) (spos - i0);
                 if (i0 + 1 >= len) { active = false; break; }
                 const float* L = sample->audio.getReadPointer (0); const float* R = sample->audio.getReadPointer (1);
-                const float l = L[i0] + (L[i0 + 1] - L[i0]) * fr, r = R[i0] + (R[i0 + 1] - R[i0]) * fr;
+                float l, r;
+                if (crunch == 2) { l = L[i0]; r = R[i0]; }      // SP-1200: drop-sample pitching, no interpolation
+                else { l = L[i0] + (L[i0 + 1] - L[i0]) * fr; r = R[i0] + (R[i0 + 1] - R[i0]) * fr; }
                 spos += ratio;
+                if (crunch > 0) sampler (l, r);
                 // Decay < 100% fades the sample out early; held pads stop on release when Decay is low
                 const float maxT = decay >= 0.99f ? 1.0e9f : 0.02f + decay * decay * 4.0f;
                 const float e = tt < maxT ? 1.0f : std::exp (-(tt - maxT) / 0.03f);

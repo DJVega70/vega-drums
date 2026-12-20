@@ -29,6 +29,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VegaDrumsProcessor::layout()
     v.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Master", NormalisableRange<float> (-24, 6), -3, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float x, int) { return String (x, 1) + " dB"; })));
     v.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "tempo", 1 }, "Tempo (stand-alone)", NormalisableRange<float> (60, 200), 124, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float x, int) { return String (x, 1) + " BPM"; })));
     v.push_back (std::make_unique<AudioParameterBool> (ParameterID { "play", 1 }, "Play (stand-alone)", false));
+    v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "sampler", 1 }, "Sampler", StringArray { "Clean", "MPC60", "SP-1200", "MPC3000" }, 0));
     v.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "tc", 1 }, "Timing Correct", StringArray { "Off", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }, 4));
     v.push_back (std::make_unique<AudioParameterBool> (ParameterID { "noteRepeat", 1 }, "Note Repeat", false));
     v.push_back (std::make_unique<AudioParameterBool> (ParameterID { "metronome", 1 }, "Metronome", false));
@@ -62,7 +63,7 @@ VegaDrumsProcessor::VegaDrumsProcessor() : AudioProcessor (makeBuses()), apvts (
     pMaster = apvts.getRawParameterValue ("master"); pTempo = apvts.getRawParameterValue ("tempo"); pPlay = apvts.getRawParameterValue ("play");
     pAccent = apvts.getRawParameterValue ("accent"); pHuman = apvts.getRawParameterValue ("humanize");
     pTc = apvts.getRawParameterValue ("tc"); pRepeat = apvts.getRawParameterValue ("noteRepeat"); pMetro = apvts.getRawParameterValue ("metronome");
-    pFullLevel = apvts.getRawParameterValue ("fullLevel");
+    pFullLevel = apvts.getRawParameterValue ("fullLevel"); pSampler = apvts.getRawParameterValue ("sampler");
 
     makeKit (0, pads);
     for (int p = 0; p < numPads; ++p) publishPad (p);
@@ -114,6 +115,17 @@ void VegaDrumsProcessor::loadKit (int kit)
     kitName = builtInKits()[(size_t) kit].name;
     if (auto* q = apvts.getParameter ("kit")) q->setValueNotifyingHost (q->convertTo0to1 ((float) builtInKits()[(size_t) kit].machine));
     stateChanged.sendChangeMessage();
+}
+
+int VegaDrumsProcessor::loadMpcKit (const juce::File& xpm)
+{
+    std::array<PadSound, numPads> k; juce::String name;
+    const int n = loadMpcProgram (xpm, k, name);
+    if (n == 0) return 0;
+    for (int p = 0; p < numPads; ++p) setPad (p, k[(size_t) p]);
+    kitName = name;
+    stateChanged.sendChangeMessage();
+    return n;
 }
 
 int VegaDrumsProcessor::autoKitFromFolder (const juce::File& f, int firstBank)
@@ -280,9 +292,12 @@ void VegaDrumsProcessor::mergeRecorded()
         {
             int t = quantize (m.tick) % len;
             // don't stack a second hit of the same pad on the same spot (note repeat / double taps)
-            bool dup = false; for (auto& e : s.events) if (e.pad == m.pad && std::abs (e.start - t) < 20) dup = true;
+            const int lm = m.lvl > 0 ? (m.lvl - 1) / 16 : 0, ls = m.lvl > 0 ? (m.lvl - 1) % 16 : 0;
+            bool dup = false; for (auto& e : s.events) if (e.pad == m.pad && std::abs (e.start - t) < 20 && e.lvlMode == lm && e.lvlStep == ls) dup = true;
             if (dup) continue;
-            s.events.push_back ({ m.pad, t, isMelodic (runtime[(size_t) m.pad].source.load()) ? sixteenth : sixteenth - 20, m.vel });
+            NoteEvent ne { m.pad, t, isMelodic (runtime[(size_t) m.pad].source.load()) ? sixteenth : sixteenth - 20, m.vel };
+            ne.lvlMode = lm; ne.lvlStep = ls;
+            s.events.push_back (ne);
             openRecordings.push_back ({ m.pad, m.seq, t });
         }
         else
@@ -320,10 +335,10 @@ void VegaDrumsProcessor::prepareToPlay (double s, int)
     numPending = 0; lastPpqEnd = -1;
 }
 
-void VegaDrumsProcessor::padDown (int pad, float vel)
+void VegaDrumsProcessor::padDown (int pad, float vel, int level16)
 {
     int s1, n1, s2, n2; uiFifo.prepareToWrite (1, s1, n1, s2, n2);
-    if (n1 > 0) uiQueue[(size_t) s1] = { pad, vel }; else if (n2 > 0) uiQueue[(size_t) s2] = { pad, vel };
+    if (n1 > 0) uiQueue[(size_t) s1] = { pad, vel, level16 }; else if (n2 > 0) uiQueue[(size_t) s2] = { pad, vel, level16 };
     uiFifo.finishedWrite (n1 + n2);
 }
 void VegaDrumsProcessor::padUp (int pad) { padDown (pad, -1.0f); }
@@ -334,7 +349,7 @@ void VegaDrumsProcessor::previewSample (const juce::String& path)
     previewRequest.store (path.isNotEmpty() ? 1 : 2);
 }
 
-void VegaDrumsProcessor::startNote (int p, float vel, int)
+void VegaDrumsProcessor::startNote (int p, float vel, int, int level16)
 {
     if (p < 0 || p >= numPads) return;
     auto& r = runtime[(size_t) p];
@@ -348,7 +363,9 @@ void VegaDrumsProcessor::startNote (int p, float vel, int)
     auto& vo = pv[(size_t) vi];
     vo.type = src; vo.kit = (int) pKit->load(); vo.chord = r.chord.load();
     vo.tune = isA ? tun[p]->load() : r.tune.load(); vo.decay = isA ? dec[p]->load() : r.decay.load(); vo.tone = isA ? ton[p]->load() : r.tone.load();
+    if (level16 > 0) applyLevel ((level16 - 1) / 16, (level16 - 1) % 16, vo.tune, vo.decay, vo.tone);
     vo.sample = src == srcSample ? std::atomic_load (&padSamples[(size_t) p]) : nullptr;
+    vo.crunch = src == srcSample ? juce::jlimit (0, 3, (int) pSampler->load()) : 0;
     vo.trigger (vel);
     if (src == srcClosedHat) for (int q = 0; q < numPads; ++q) if (runtime[(size_t) q].source.load() == srcOpenHat && runtime[(size_t) q].choke.load() == 0) for (auto& v : voices[(size_t) q]) v.choke();
     if (const int g = r.choke.load())
@@ -403,7 +420,10 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const double ticksPerSample = ppqTicks / spBeat;
     const float accentGain = juce::Decibels::decibelsToGain (pAccent->load());
     const float human = pHuman->load() * 0.01f;
-    const double swingTicks = (pSwing->load() / 100.0 - 0.5) * 2.0 * sixteenth;     // 66% -> the off 16th lands 77 ticks late
+    // MPC swing: with Timing Correct at 1/8 the off-beat 8ths swing, otherwise the off 16ths (66% -> 77 ticks late)
+    const int swingUnit = (int) pTc->load() == 2 ? 2 * sixteenth : sixteenth;
+    const double swingTicks = (pSwing->load() / 100.0 - 0.5) * 2.0 * swingUnit;
+    auto swung = [&] (double tick) { return std::fmod (tick, 2.0 * swingUnit) == (double) swingUnit ? tick + swingTicks : tick; };
     const int loopLen = seq->lengthTicks();
     const double t0 = ppq * ppqTicks, t1 = t0 + n * ticksPerSample;
     auto velGain = [&] (int v) { return v >= 120 ? 0.55f * accentGain : 0.55f * (float) v / 100.0f; };
@@ -415,7 +435,7 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         for (auto& e : seq->events)
         {
             double st = e.start;
-            if (e.start % (2 * sixteenth) == sixteenth) st += swingTicks;
+            st = swung (st);
             // first repeat of this event at or after t0
             const double k = std::ceil ((t0 - st) / loopLen);
             const double at = st + k * loopLen;
@@ -435,7 +455,7 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                     if (n1 > 0) recQueue[(size_t) s1] = m; else if (n2 > 0) recQueue[(size_t) s2] = m;
                     recFifo.finishedWrite (n1 + n2);
                 }
-                else schedule (e.pad, vel, off);
+                else schedule (e.pad, vel, off, packLevel (e.lvlMode, e.lvlStep));
             }
             // note-off for held sounds
             const double offT = st + e.length;
@@ -446,16 +466,16 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         // note repeat: held pads retrigger on the timing-correct grid
         if (pRepeat->load() > 0.5f)
             if (const int d = timingDivisionTicks ((int) pTc->load()))
-                for (double g = std::ceil (t0 / d) * d; g < t1; g += d)
+                for (double g0 = std::ceil ((t0 - swingTicks) / d) * d; g0 < t1; g0 += d)
                     for (int p = 0; p < numPads; ++p)
-                        if (held[(size_t) p])
+                        if (const double g = swung (g0); held[(size_t) p] && g >= t0 && g < t1)
                         {
-                            schedule (p, holdVel[(size_t) p], offsetOf (g));
+                            schedule (p, holdVel[(size_t) p], offsetOf (g), holdLvl[(size_t) p]);
                             if (recordArmed.load())
                             {
                                 int s1, n1, s2, n2; recFifo.prepareToWrite (2, s1, n1, s2, n2);
-                                const RecMsg on { p, (int) std::fmod (g, (double) loopLen), juce::roundToInt (holdVel[(size_t) p] / 0.55f * 100.0f), false, seqIndex };
-                                const RecMsg offm { p, (int) std::fmod (g + d * 0.5, (double) loopLen), 0, true, seqIndex };
+                                const RecMsg on { p, (int) std::fmod (g0, (double) loopLen), juce::roundToInt (holdVel[(size_t) p] / 0.55f * 100.0f), false, seqIndex, holdLvl[(size_t) p] };
+                                const RecMsg offm { p, (int) std::fmod (g0 + d * 0.5, (double) loopLen), 0, true, seqIndex };
                                 if (n1 > 0) recQueue[(size_t) s1] = on; if (n1 > 1) recQueue[(size_t) s1 + 1] = offm;
                                 if (n1 == 1 && n2 > 0) recQueue[(size_t) s2] = offm; else if (n1 == 0 && n2 > 1) { recQueue[(size_t) s2] = on; recQueue[(size_t) s2 + 1] = offm; }
                                 recFifo.finishedWrite (n1 + n2);
@@ -469,12 +489,12 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     else uiTick.store (-1);
 
     // ---- hits from the screen and from MIDI (recorded when REC is on)
-    auto record = [&] (int pad, int vel, bool off, int sampleOffset)
+    auto record = [&] (int pad, int vel, bool off, int sampleOffset, int lvl = 0)
     {
         if (! recordArmed.load() || ! playing || pad < 0) return;
         const int tick = (int) std::fmod (t0 + sampleOffset * ticksPerSample, (double) loopLen);
         int s1, n1, s2, n2; recFifo.prepareToWrite (1, s1, n1, s2, n2);
-        const RecMsg m { pad, tick, vel, off, seqIndex };
+        const RecMsg m { pad, tick, vel, off, seqIndex, lvl };
         if (n1 > 0) recQueue[(size_t) s1] = m; else if (n2 > 0) recQueue[(size_t) s2] = m;
         recFifo.finishedWrite (n1 + n2);
     };
@@ -484,9 +504,9 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         auto handle = [&] (const PadMsg& m)
         {
             if (m.pad < 0 || m.pad >= numPads) return;
-            if (m.vel >= 0) { const float v = full ? 1.0f : m.vel; held[(size_t) m.pad] = true; holdVel[(size_t) m.pad] = 0.55f * v;
-                              if (! (pRepeat->load() > 0.5f && playing)) schedule (m.pad, 0.55f * v * (v >= 0.95f ? accentGain / 1.25f : 1.0f), 0);
-                              if (! (pRepeat->load() > 0.5f && playing)) record (m.pad, juce::roundToInt (v * 127.0f), false, 0); }
+            if (m.vel >= 0) { const float v = full ? 1.0f : m.vel; held[(size_t) m.pad] = true; holdVel[(size_t) m.pad] = 0.55f * v; holdLvl[(size_t) m.pad] = m.lvl;
+                              if (! (pRepeat->load() > 0.5f && playing)) schedule (m.pad, 0.55f * v * (v >= 0.95f ? accentGain / 1.25f : 1.0f), 0, m.lvl);
+                              if (! (pRepeat->load() > 0.5f && playing)) record (m.pad, juce::roundToInt (v * 127.0f), false, 0, m.lvl); }
             else { held[(size_t) m.pad] = false; schedule (m.pad, -1.0f, 0); record (m.pad, 0, true, 0); }
         };
         for (int i = 0; i < n1; ++i) handle (uiQueue[(size_t) (s1 + i)]);
@@ -501,7 +521,7 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (msg.isNoteOn())
         {
             const float v = (full ? 1.0f : msg.getFloatVelocity()) * 0.7f;
-            held[(size_t) pad] = true; holdVel[(size_t) pad] = v;
+            held[(size_t) pad] = true; holdVel[(size_t) pad] = v; holdLvl[(size_t) pad] = 0;
             if (! (pRepeat->load() > 0.5f && playing)) { schedule (pad, v, meta.samplePosition); record (pad, msg.getVelocity(), false, meta.samplePosition); }
         }
         else { held[(size_t) pad] = false; schedule (pad, -1.0f, meta.samplePosition); record (pad, 0, true, meta.samplePosition); }
@@ -547,7 +567,7 @@ void VegaDrumsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (pe.at <= i)
             {
                 if (pe.pad <= -2) { metroEnv = 1.0f; metroFreq = pe.pad == -3 ? 1500.0f : 1000.0f; }
-                else if (pe.vel >= 0) { startNote (pe.pad, pe.vel, i); any[(size_t) pe.pad] = true;
+                else if (pe.vel >= 0) { startNote (pe.pad, pe.vel, i, pe.lvl); any[(size_t) pe.pad] = true;
                                         if (runtime[(size_t) pe.pad].oneShot.load() && isMelodic (runtime[(size_t) pe.pad].source.load()) && pe.vel >= 0)
                                         { const float secs = 0.15f + (pe.pad < padsPerBank ? dec[pe.pad]->load() : runtime[(size_t) pe.pad].decay.load()) * 1.5f;
                                           schedule (pe.pad, -1.0f, i + (int) (secs * sr)); } }

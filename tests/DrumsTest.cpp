@@ -1,5 +1,6 @@
 #include "../Source/PluginProcessor.h"
 #include <iostream>
+#include <set>
 using namespace vdr;
 static int fails = 0;
 static void check (bool ok, const juce::String& m) { std::cout << (ok ? "PASS " : "FAIL ") << m << "\n"; if (! ok) ++fails; }
@@ -202,7 +203,7 @@ int main()
     }
     {   // note repeat: holding a pad at 1/16 retriggers it four times per beat
         auto p = make(); Head head; p->setPlayHead (&head);
-        p->setSequence (6, sequenceFromRows ("blank", 1, {})); set (*p, "pattern", 6); set (*p, "tc", 4); set (*p, "noteRepeat", 1); set (*p, "decay4", 0);
+        p->setSequence (6, sequenceFromRows ("blank", 1, {})); set (*p, "pattern", 6); set (*p, "tc", 4); set (*p, "noteRepeat", 1); set (*p, "decay4", 0); set (*p, "swing", 50);
         juce::AudioBuffer<float> b (2, blk); juce::MidiBuffer m; std::vector<float> out;
         for (int k = 0; k < 50; ++k)
         {
@@ -244,6 +245,74 @@ int main()
         auto p = make(); const int n = p->autoKitFromFolder (juce::File (real), 0);
         std::cout << "  " << juce::File (real).getFileName() << ": " << n << " pads\n";
         for (int i = 0; i < 32; ++i) std::cout << "    " << padLabel (i) << "  " << p->getPad (i).samplePath.fromLastOccurrenceOf ("/", false, false) << "\n";
+    }
+    // ================================================================ MPC character
+    {   // 16 Levels stored in sequences survive save/load
+        SequenceData q; q.events.push_back ({ 3, 0, 200, 100 }); q.events.back().lvlMode = lvlTune; q.events.back().lvlStep = 12;
+        SequenceData r; r.fromString (q.toString());
+        check (r.events.size() == 1 && r.events[0].lvlMode == lvlTune && r.events[0].lvlStep == 12 && r.events[0].velocity == 100, "16 Levels hits round-trip through saved sequences");
+        float t = 2, d = 1, tn = 1; applyLevel (lvlTune, 8, t, d, tn); const bool z = t == 2;
+        applyLevel (lvlTune, 0, t, d, tn); applyLevel (lvlDecay, 7, t, d, tn); applyLevel (lvlFilter, 15, t, d, tn);
+        check (z && t == -6 && std::abs (d - 0.5f) < 1e-6f && tn == 1, "16 Levels: tune pad 9 = original pitch, pad 1 = -8 st; decay/filter scale by step");
+    }
+    {   // the sampler modes: a sine played as a sample -> MPC60/SP-1200 quantise to 12 bits, SP-1200 holds at 26 kHz
+        auto sd = std::make_shared<SampleData>(); sd->rate = fs; sd->audio.setSize (2, 48000);
+        for (int i = 0; i < 48000; ++i) { const float x = 0.5f * std::sin (juce::MathConstants<float>::twoPi * 220.0f * i / (float) fs) * std::exp (-i / 12000.0f); sd->audio.setSample (0, i, x); sd->audio.setSample (1, i, x); }
+        auto render = [&] (int crunch) { Voice v; v.type = srcSample; v.sr = fs; v.sample = sd; v.decay = 1; v.tone = 1; v.crunch = crunch; v.trigger (1);
+                                         std::vector<float> o; for (int i = 0; i < 40000 && v.active; ++i) o.push_back (v.next()); return o; };
+        const auto clean = render (0), mpc60 = render (1), sp = render (2), m3k = render (3);
+        auto levels = [] (const std::vector<float>& o, int from, int to) { std::set<int> l; for (int i = from; i < to; ++i) l.insert ((int) std::lround (o[(size_t) i] * 2048.0f * 64.0f)); return (int) l.size(); };
+        auto onGrid = [] (const std::vector<float>& o, int from, int to) { for (int i = from; i < to; ++i) { const float q = o[(size_t) i] * 2048.0f; if (std::abs (q - std::round (q)) > 1.0e-3f) return false; } return true; };
+        auto repeats = [] (const std::vector<float>& o) { int r = 0; for (size_t i = 1; i < o.size(); ++i) r += o[i] == o[i - 1]; return (double) r / (double) o.size(); };
+        double diff1 = 0, diff3 = 0; for (size_t i = 0; i < 30000; ++i) { diff1 += std::abs (mpc60[i] - clean[i]); diff3 += std::abs (m3k[i] - clean[i]); }
+        check (onGrid (sp, 1000, 30000), "SP-1200 mode: every sample sits on the 12-bit grid");
+        check (repeats (sp) > 0.4 && repeats (clean) < 0.01, "SP-1200 mode: sample-and-hold at 26 kHz (" + juce::String (repeats (sp) * 100, 0) + "% repeated samples)");
+        check (diff1 / 30000 > 1e-3 && diff3 / 30000 > 1e-4, "MPC60 / MPC3000 modes change the sound (" + juce::String (diff1 / 30000, 5) + ", " + juce::String (diff3 / 30000, 5) + ")");
+        check (levels (sp, 25000, 30000) < levels (clean, 25000, 30000) / 4, "quiet tails get gritty: " + juce::String (levels (sp, 25000, 30000)) + " vs " + juce::String (levels (clean, 25000, 30000)) + " distinct levels");
+        bool fin = true; for (auto* o : { &mpc60, &sp, &m3k }) for (auto x : *o) fin &= std::isfinite (x) && std::abs (x) < 1.0f;
+        check (fin, "sampler modes stay finite and below full scale");
+    }
+    {   // swing follows Timing Correct: 1/8 swings the off 8ths, the 16ths in between stay put
+        auto p = make(); Head head; p->setPlayHead (&head);
+        p->setSequence (6, sequenceFromRows ("8ths", 1, { { 4, "X.X.X.X.X.X.X.X." } }));
+        set (*p, "pattern", 6); set (*p, "humanize", 0); set (*p, "swing", 66); set (*p, "decay4", 0); set (*p, "tc", 2);
+        juce::AudioBuffer<float> b (2, blk); juce::MidiBuffer m; std::vector<float> out;
+        for (int k = 0; k < 100; ++k) { head.ppq = k * blk / 24000.0; p->processBlock (b, m); for (int i = 0; i < blk; ++i) out.push_back (b.getSample (0, i)); }
+        auto on = onsets (out);
+        // 8th = 12000 samples; 66% swing on 8ths -> off 8th 3840 late: 15840 / 8160
+        const bool ok = on.size() >= 3 && std::abs ((on[1] - on[0]) - 15840) < 100 && std::abs ((on[2] - on[1]) - 8160) < 100;
+        check (ok, "MPC swing on 8ths with TC 1/8 (" + (on.size() > 2 ? juce::String (on[1] - on[0]) + " / " + juce::String (on[2] - on[1]) : juce::String ("?")) + " samples)");
+        p->setPlayHead (nullptr);
+    }
+    {   // a sequenced 16 Levels tune hit plays at a different pitch than the plain hit
+        auto sd = std::make_shared<SampleData>(); sd->rate = fs; sd->audio.setSize (2, 24000);
+        for (int i = 0; i < 24000; ++i) { const float x = 0.5f * std::sin (juce::MathConstants<float>::twoPi * 200.0f * i / (float) fs); sd->audio.setSample (0, i, x); sd->audio.setSample (1, i, x); }
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("vega16"); dir.createDirectory();
+        auto wav = dir.getChildFile ("tone.wav"); wav.deleteFile();
+        { juce::WavAudioFormat wf; std::unique_ptr<juce::AudioFormatWriter> w (wf.createWriterFor (new juce::FileOutputStream (wav), fs, 2, 24, {}, 0)); w->writeFromAudioSampleBuffer (sd->audio, 0, 24000); }
+        auto zc = [&] (int lvl) {
+            auto p = make(); PadSound ps; ps.source = srcSample; ps.samplePath = wav.getFullPathName(); ps.decay = 1; ps.tone = 1; ps.level = 0.8f; p->setPad (20, ps);
+            p->padDown (20, 1.0f, lvl);
+            juce::AudioBuffer<float> b (2, 4800); juce::MidiBuffer m; p->processBlock (b, m);
+            int z = 0; for (int i = 1201; i < 4800; ++i) z += (b.getSample (0, i - 1) < 0) != (b.getSample (0, i) < 0); return z; };
+        const int plain = zc (0), up = zc (packLevel (lvlTune, 15)), down = zc (packLevel (lvlTune, 0)), same = zc (packLevel (lvlTune, 8));
+        check (std::abs (up - plain * 1.498) < 4 && std::abs (down - plain * 0.63) < 4 && std::abs (same - plain) < 2,
+               "16 Levels tune: pad 16 = +7 st, pad 1 = -8 st (" + juce::String (plain) + " / " + juce::String (up) + " / " + juce::String (down) + " zero crossings)");
+    }
+    {   // MPC drum programs: set VEGA_MPC_KIT to an .xpm with its samples next to it
+        const auto path = juce::SystemStats::getEnvironmentVariable ("VEGA_MPC_KIT", {});
+        if (path.isNotEmpty())
+        {
+            const juce::File xpm (path);
+            check (isMpcDrumProgram (xpm), "recognises " + xpm.getFileName() + " as an MPC drum program");
+            auto p = make(); const int n = p->loadMpcKit (xpm);
+            juce::String names; int withAudio = 0;
+            for (int i = 0; i < 16; ++i) { const auto s = p->getPad (i); names << padLabel (i) << "=" << s.displayName() << " (" << juce::String (s.level, 2) << ", ch" << s.choke << ")  "; }
+            juce::AudioBuffer<float> b (2, 9600); juce::MidiBuffer m;
+            for (int i = 0; i < 16; ++i) { if (p->getPad (i).samplePath.isEmpty()) continue; p->audition (i, 1.0f); b.clear(); p->processBlock (b, m); withAudio += b.getMagnitude (0, 0, 9600) > 0.01f; }
+            std::cout << "  " << p->kitName << ": " << names << "\n";
+            check (n >= 8 && withAudio >= 8, "MPC kit loads: " + juce::String (n) + " pads with samples, " + juce::String (withAudio) + " of bank A make sound");
+        }
     }
     std::cout << (fails == 0 ? "ALL PASSED" : "FAILURES: " + std::to_string (fails)) << "\n";
     // ---- soulful house sounds: every new source plays, stays finite, sits at a sensible level and ends after release

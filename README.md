@@ -50,3 +50,16 @@ These are free to use in your own music. Download them yourself (they can't be b
 cmake -B build -DVEGA_TESTS=ON
 cmake --build build --config Release --target VegaDrums_VST3 VegaDrumsTest
 ```
+
+## MPC kits and MPC character
+
+- **Your MPC kits:** the KITS browser lists the MPC drum programs (`.xpm`) from your installed MPC / MPC Beats expansions
+  (`C:\ProgramData\Akai\MPC\Content`) and from any folder you add with **+ FOLDER**. Tap the **MPC** chip to see only those.
+  Double-click one: MPC pad A01..H16 becomes Vega pad A01..H16, with the program's samples, level, pan, tune, filter,
+  one-shot setting and mute groups (as choke groups).
+- **Sampler:** *Clean*, *MPC60* (12-bit, 40 kHz, warm output filter), *SP-1200* (12-bit, 26.04 kHz, drop-sample pitching,
+  no smoothing) or *MPC3000* (16-bit with a rounder, slightly driven output). Applies to sample pads.
+- **16 Levels:** Velocity, Tune (pad 9 = original pitch, -8 .. +7 semitones), Decay or Filter. Hits you record in
+  16 Levels keep their level in the sequence.
+- **MPC swing:** with Timing Correct at 1/8 the off-beat 8ths swing, otherwise the off 16ths, with MPC timing
+  (66% puts the off-beat two thirds of the way through the pair). Note Repeat swings too.

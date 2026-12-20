@@ -176,6 +176,16 @@ public:
         loadSampleB.onClick = [this] { chooseSampleForPad(); };
         clearSampleB.onClick = [this] { auto s = proc.getPad (selectedPad); s.source = srcSample; s.samplePath = {}; s.name = {}; proc.setPad (selectedPad, s); refreshAll(); };
 
+        // MPC character: the sampler's converter, and what 16 LEVEL spreads across the pads
+        samplerBox.addItemList ({ "Sampler: Clean", "Sampler: MPC60  (12-bit)", "Sampler: SP-1200  (26 kHz)", "Sampler: MPC3000" }, 1);
+        samplerAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "sampler", samplerBox);
+        samplerBox.setTooltip ("How your samples play back: clean, or through the converter and output stage of a vintage MPC60, SP-1200 or MPC3000");
+        levelsBox.addItemList ({ "16 Levels: Velocity", "16 Levels: Tune", "16 Levels: Decay", "16 Levels: Filter" }, 1);
+        levelsBox.setSelectedId (juce::jlimit (1, 4, settings().getIntValue ("levels16", 1)), juce::dontSendNotification);
+        levelsBox.onChange = [this] { settings().setValue ("levels16", levelsBox.getSelectedId()); pads.repaint(); };
+        levelsBox.setTooltip ("16 LEVEL spreads the selected pad over all 16 pads: by velocity, tune (pad 9 = original pitch), decay or filter");
+        for (auto* b : { &samplerBox, &levelsBox }) addAndMakeVisible (b);
+
         addAndMakeVisible (grid); addAndMakeVisible (pads); addAndMakeVisible (browser);
         for (auto& q : qk) addAndMakeVisible (q);
         configureQLinks();
@@ -203,6 +213,7 @@ public:
         fn (s); proc.setSequence (proc.currentSequence(), s);
         grid.repaint(); refreshSequencePanel();
     }
+    int levelMode() const { return levelsBox.getSelectedId() - 1; }      // 0 velocity, 1 tune, 2 decay, 3 filter (= vdr::LevelMode)
     int divisionTicks() const { const int d = VegaDrumsProcessor::timingDivisionTicks ((int) proc.apvts.getRawParameterValue ("tc")->load()); return d > 0 ? d : sixteenth / 4; }
 
     void timerTick()
@@ -274,7 +285,7 @@ public:
         g.setColour (juce::Colour (0xff101214)); g.setFont (VegaFonts::ui (14.0f, true));
         g.drawFittedText (ps.displayName(), sw.reduced (8, 0), juce::Justification::centredLeft, 1, 0.7f);
         g.setColour (textDim); g.setFont (VegaFonts::ui (10.5f));
-        auto info = padPanel.reduced (10); info = info.withTop (clearSampleB.getBottom() + 8);
+        auto info = padPanel.reduced (10); info = info.withTop (levelsBox.getBottom() + 8);
         juce::String outName = selectedPad % padsPerBank < numVoices ? juce::String (voiceName (selectedPad % padsPerBank)) : "Pad " + juce::String (selectedPad % padsPerBank + 1);
         g.drawFittedText ("Output: " + outName.substring (0, 1) + outName.substring (1).toLowerCase() + " (or Main)\n"
                           "MIDI: " + midiNoteText (selectedPad) + "\nKit: " + proc.kitName, info.removeFromTop (54), juce::Justification::topLeft, 3);
@@ -335,6 +346,9 @@ public:
             for (auto* b : { &srcBox, &chordBox, &chokeBox, &modeBox }) { b->setBounds (s.removeFromTop (26)); s.removeFromTop (6); }
             auto row = s.removeFromTop (26);
             loadSampleB.setBounds (row.removeFromLeft (row.getWidth() * 2 / 3 - 2)); row.removeFromLeft (4); clearSampleB.setBounds (row);
+            s.removeFromTop (12);
+            samplerBox.setBounds (s.removeFromTop (26)); s.removeFromTop (6);
+            levelsBox.setBounds (s.removeFromTop (26));
         }
         auto gridArea = r.removeFromTop (r.getHeight() - 384).reduced (4, 6);
         grid.setBounds (gridArea);
@@ -714,7 +728,18 @@ public:
                 g.setColour (empty ? juce::Colour (0xff4a4b50) : col); g.drawRoundedRectangle (r.reduced (1.5f), 5.0f, pad == main.selectedPad && ! sixteen ? 3.0f : 1.5f);
                 if (pad == main.selectedPad && ! sixteen) { g.setColour (juce::Colours::white.withAlpha (0.7f)); g.drawRoundedRectangle (r.reduced (1.5f), 5.0f, 1.0f); }
                 g.setColour (text); g.setFont (VegaFonts::ui (10.5f, true));
-                g.drawText (sixteen ? "VEL " + juce::String ((i + 1) * 8 - 1) : padLabel (pad), r.reduced (8, 6).toNearestInt(), juce::Justification::topLeft);
+                juce::String label = padLabel (pad);
+                if (sixteen)
+                {
+                    switch (main.levelMode())
+                    {
+                        case lvlTune:   label = i == 8 ? juce::String ("TUNE 0") : "TUNE " + juce::String (i < 8 ? "" : "+") + juce::String (i - 8); break;
+                        case lvlDecay:  label = "DECAY " + juce::String (juce::roundToInt ((i + 1) * 100.0f / 16.0f)) + "%"; break;
+                        case lvlFilter: label = "FILTER " + juce::String (juce::roundToInt ((i + 1) * 100.0f / 16.0f)) + "%"; break;
+                        default:        label = "VEL " + juce::String ((i + 1) * 8 - 1); break;
+                    }
+                }
+                g.drawText (label, r.reduced (8, 6).toNearestInt(), juce::Justification::topLeft);
                 g.setFont (VegaFonts::ui (12.0f, true)); g.setColour (empty ? textDim : juce::Colours::white);
                 g.drawFittedText (empty ? juce::String ("drop a sample") : ps.displayName(), r.reduced (8, 8).toNearestInt(), juce::Justification::bottomLeft, 2, 0.75f);
             }
@@ -726,11 +751,13 @@ public:
             const bool sixteen = main.sixteenB.getToggleState();
             const int pad = sixteen ? main.selectedPad : main.bank * padsPerBank + i;
             // velocity from how high on the pad you click (top = harder), or the 16 Level step
-            const float vel = sixteen ? (float) (i + 1) / 16.0f : juce::jlimit (0.35f, 1.0f, 1.0f - (float) (e.y - padRect (i).getY()) / padRect (i).getHeight() * 0.65f);
+            const int mode = sixteen ? main.levelMode() : lvlNone;
+            const float touch = juce::jlimit (0.35f, 1.0f, 1.0f - (float) (e.y - padRect (i).getY()) / padRect (i).getHeight() * 0.65f);
+            const float vel = sixteen && mode == lvlNone ? (float) (i + 1) / 16.0f : touch;
             down = pad;
             if (e.mods.isPopupMenu()) { padMenu (pad); down = -1; return; }
             if (! sixteen) main.selectPad (pad);
-            main.proc.padDown (pad, vel);
+            main.proc.padDown (pad, vel, sixteen ? packLevel (mode, i) : 0);
         }
         void mouseUp (const juce::MouseEvent&) override { if (down >= 0) main.proc.padUp (down); down = -1; }
         void padMenu (int pad)
@@ -770,7 +797,7 @@ public:
         {
             for (auto* b : { &kitsTab, &samplesTab }) { addAndMakeVisible (b); b->setRadioGroupId (77); b->setClickingTogglesState (true); b->onClick = [this] { rebuild(); }; }
             kitsTab.setToggleState (true, juce::dontSendNotification);
-            const char* tags[] { "80s", "90s", "00s", "House", "Deep House", "Soulful", "Acid", "Techno", "Garage", "Loops" };
+            const char* tags[] { "MPC", "80s", "90s", "00s", "House", "Deep House", "Soulful", "Hip Hop", "Acid", "Techno", "Garage", "Loops" };
             for (auto t : tags) { auto* b = chips.add (new FlatButton (t, true)); b->onClick = [this] { rebuild(); }; addAndMakeVisible (b); }
             search.setTextToShowWhenEmpty ("Search", textDim);
             search.onTextChange = [this] { rebuild(); };
@@ -815,7 +842,26 @@ public:
         }
         void run() override
         {
-            juce::StringArray found, packs;
+            juce::StringArray found, packs, programs;
+            // MPC drum programs: the MPC software's installed expansions, plus any in your own sample folders
+            {
+                juce::Array<juce::File> roots;
+                for (auto base : { juce::File::getSpecialLocation (juce::File::commonApplicationDataDirectory).getChildFile ("Akai"),
+                                   juce::File::getSpecialLocation (juce::File::commonApplicationDataDirectory).getChildFile ("Application Support/Akai") })
+                    for (auto sub : { "MPC/Content", "MPC 3/Content", "MPC/Expansions", "MPC 3/Expansions" })
+                        if (base.getChildFile (sub).isDirectory()) roots.add (base.getChildFile (sub));
+                for (auto entry : folders())
+                    if (! entry.startsWith ("shallow:") && juce::File (entry).isDirectory()) roots.add (juce::File (entry));
+                for (auto& root : roots)
+                    for (const auto& e : juce::RangedDirectoryIterator (root, true, "*.xpm", juce::File::findFiles))
+                    {
+                        if (threadShouldExit()) return;
+                        const auto f = e.getFile();
+                        if (f.getFullPathName().contains ("[ProjectData]") || f.getFullPathName().contains ("[Previews]")) continue;
+                        if (isMpcDrumProgram (f)) programs.addIfNotAlreadyThere (f.getFullPathName());
+                    }
+                programs.sort (true);
+            }
             for (auto entry : folders())
             {
                 const bool shallow = entry.startsWith ("shallow:");
@@ -845,8 +891,8 @@ public:
                 }
                 if (threadShouldExit()) return;
             }
-            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<Browser> (this), found, packs]
-            { if (sp != nullptr) { sp->allSamples = found; sp->allPacks = packs; sp->scanning = false; sp->rebuild(); } });
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<Browser> (this), found, packs, programs]
+            { if (sp != nullptr) { sp->allSamples = found; sp->allPacks = packs; sp->allPrograms = programs; sp->scanning = false; sp->rebuild(); } });
         }
 
         void rebuild()
@@ -867,12 +913,30 @@ public:
                     const auto& k = builtInKits()[(size_t) i];
                     juce::StringArray tags = juce::StringArray::fromTokens (k.genres, " ", "");
                     if (juce::String (k.genres).contains ("Deep House")) tags.add ("Deep House");
+                    if (on.contains ("MPC")) break;
                     if (matches (juce::String (k.name) + " " + k.genres, tags)) rows.push_back ({ 0, juce::String (k.name), k.genres, i });
+                }
+                for (auto& p : allPrograms)
+                {
+                    const juce::File f (p);
+                    const auto [title, genre] = mpcProgramTitle (f.getFileName());
+                    const auto g = spacedGenre (genre), gl = genre.toLowerCase();
+                    juce::StringArray tags { "MPC" };
+                    if (gl.contains ("house") || gl.contains ("garage") || gl.contains ("disco")) tags.add ("House");
+                    if (gl.contains ("deephouse")) tags.add ("Deep House");
+                    if (gl.contains ("soul")) tags.add ("Soulful");
+                    if (gl.contains ("garage") || gl.contains ("ukhouse")) tags.add ("Garage");
+                    if (gl.contains ("techno")) tags.add ("Techno");
+                    if (gl.contains ("acid")) tags.add ("Acid");
+                    if (gl.contains ("hiphop") || gl.contains ("boombap") || gl.contains ("lofi") || gl.contains ("rnb") || gl.contains ("trap")) tags.add ("Hip Hop");
+                    if (gl.contains ("80s")) tags.add ("80s");
+                    const auto sub = "MPC  -  " + (g.isNotEmpty() ? g + "  -  " : juce::String()) + mpcExpansionName (f.getParentDirectory());
+                    if (matches (title + " " + g + " " + sub, tags)) rows.push_back ({ 3, title, sub, 0, p });
                 }
                 for (auto& p : allPacks)
                 {
                     const juce::File f (p);
-                    if (matches (f.getFileName(), tagsFor (p))) rows.push_back ({ 1, f.getFileNameWithoutExtension(), "Auto-kit from your samples", 0, p });
+                    if (! on.contains ("MPC") && matches (f.getFileName(), tagsFor (p))) rows.push_back ({ 1, f.getFileNameWithoutExtension(), "Auto-kit from your samples", 0, p });
                 }
             }
             else
@@ -894,9 +958,9 @@ public:
             if (row < 0 || row >= (int) rows.size()) return;
             const auto& r = rows[(size_t) row];
             if (selected) { g.setColour (accent.withAlpha (0.18f)); g.fillRect (0, 0, w, h); }
-            g.setColour (r.type == 0 ? accent : r.type == 1 ? juce::Colour (0xffc9a63c) : padColour (r.extra >= 0 ? r.extra : srcSample));
+            g.setColour (r.type == 0 ? accent : r.type == 1 ? juce::Colour (0xffc9a63c) : r.type == 3 ? juce::Colour (0xffe0493c) : padColour (r.extra >= 0 ? r.extra : srcSample));
             g.fillRect (6, 6, 10, h - 12);
-            g.setColour (text); g.setFont (VegaFonts::ui (12.0f, r.type < 2));
+            g.setColour (text); g.setFont (VegaFonts::ui (12.0f, r.type != 2));
             g.drawFittedText (r.title, 24, 2, w - 30, h / 2, juce::Justification::bottomLeft, 1, 0.8f);
             g.setColour (textDim); g.setFont (VegaFonts::ui (10.0f));
             g.drawFittedText (r.sub, 24, h / 2 + 2, w - 30, h / 2 - 4, juce::Justification::topLeft, 1, 0.8f);
@@ -925,6 +989,12 @@ public:
             if (r.type == 0) { main.proc.loadKit (r.extra); main.selectPad (0); }
             if (r.type == 1) loadPack (r.path, 0);
             if (r.type == 2) main.assignSample (main.selectedPad, r.path);
+            if (r.type == 3)
+            {
+                const int n = main.proc.loadMpcKit (juce::File (r.path));
+                main.selectPad (0);
+                if (n == 0) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "MPC kit", "Couldn't find the samples for that MPC program next to it.");
+            }
         }
         void loadPack (const juce::String& path, int bank)
         {
@@ -943,7 +1013,7 @@ public:
             r.removeFromTop (24);
             auto tabs = r.removeFromTop (28); kitsTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0)); samplesTab.setBounds (tabs.reduced (2, 0));
             r.removeFromTop (8);
-            auto chipsArea = r.removeFromTop (54);
+            auto chipsArea = r.removeFromTop (80);
             int x = chipsArea.getX(), y = chipsArea.getY();
             for (auto* c : chips)
             {
@@ -963,7 +1033,7 @@ public:
             panelBox (g, getLocalBounds().reduced (6), "BROWSER");
             g.setColour (textDim); g.setFont (VegaFonts::ui (10.0f));
             const auto info = scanning ? juce::String ("Scanning your sample folders...")
-                                       : juce::String (allSamples.size()) + " samples in " + juce::String (allPacks.size()) + " packs.  Double-click to load, drag onto a pad.";
+                                       : juce::String (allSamples.size()) + " samples in " + juce::String (allPacks.size()) + " packs, " + juce::String (allPrograms.size()) + " MPC kits.  Double-click to load, drag onto a pad.";
             g.drawFittedText (info, list.getBounds().getX(), list.getBottom() + 4, list.getWidth(), 24, juce::Justification::centredLeft, 2);
         }
     private:
@@ -972,9 +1042,9 @@ public:
         juce::OwnedArray<FlatButton> chips;
         juce::TextEditor search; juce::ListBox list;
         FlatButton addFolderB { "+ FOLDER" }, rescanB { "RESCAN" }, openFolderB { "OPEN KITS" };
-        struct Row { int type; juce::String title, sub; int extra; juce::String path; };   // 0 built-in kit, 1 pack, 2 sample
+        struct Row { int type; juce::String title, sub; int extra; juce::String path; };   // 0 built-in kit, 1 pack, 2 sample, 3 MPC program
         std::vector<Row> rows;
-        juce::StringArray allSamples, allPacks; std::atomic<bool> scanning { false };
+        juce::StringArray allSamples, allPacks, allPrograms; std::atomic<bool> scanning { false };
         std::unique_ptr<juce::FileChooser> chooser;
     };
 
@@ -986,6 +1056,8 @@ public:
     FlatButton barsMinus { "-" }, barsPlus { "+" }, doubleB { "DOUBLE" }, renameB { "RENAME" }, copySeqB { "COPY TO" }, clearSeqB { "CLEAR" };
     juce::ComboBox srcBox, chordBox, chokeBox, modeBox;
     FlatButton loadSampleB { "LOAD SAMPLE..." }, clearSampleB { "CLEAR" };
+    juce::ComboBox samplerBox, levelsBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> samplerAtt;
     std::array<QKnob, 16> qk;
     Grid grid; Pads pads; Browser browser;
     juce::Rectangle<int> counterArea, meterArea, seqPanel, padPanel, qArea, padArea;

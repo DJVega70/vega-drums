@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "DrumVoices.h"
+#include <map>
 
 /** Pads, banks, built-in kits, sequences and sample loading for Vega Drums. */
 namespace vdr
@@ -170,7 +171,19 @@ inline void makeKit (int kit, std::array<PadSound, numPads>& pads)
 }
 
 // ---------------------------------------------------------------- sequences
-struct NoteEvent { int pad = 0, start = 0, length = sixteenth; int velocity = 100; };   // ticks at 960 PPQ
+/** 16 Levels (as on an MPC): one pad spread over 16 pads, each step changing one thing. */
+enum LevelMode { lvlNone = 0, lvlTune = 1, lvlDecay = 2, lvlFilter = 3 };
+/** Applies a 16 Levels step (0..15) to a hit. Tune: step 9 plays at the pad's pitch, -8 .. +7 semitones around it. */
+inline void applyLevel (int mode, int step, float& tune, float& decay, float& tone)
+{
+    step = juce::jlimit (0, 15, step);
+    if (mode == lvlTune)   tune += (float) (step - 8);
+    if (mode == lvlDecay)  decay *= (float) (step + 1) / 16.0f;
+    if (mode == lvlFilter) tone *= (float) (step + 1) / 16.0f;
+}
+inline int packLevel (int mode, int step) { return mode == lvlNone ? 0 : mode * 16 + juce::jlimit (0, 15, step) + 1; }
+
+struct NoteEvent { int pad = 0, start = 0, length = sixteenth; int velocity = 100; int lvlMode = lvlNone, lvlStep = 0; };   // ticks at 960 PPQ
 struct SequenceData
 {
     juce::String name;
@@ -180,7 +193,12 @@ struct SequenceData
     juce::String toString() const
     {
         juce::String s;
-        for (auto& e : events) s << e.pad << ',' << e.start << ',' << e.length << ',' << e.velocity << ';';
+        for (auto& e : events)
+        {
+            s << e.pad << ',' << e.start << ',' << e.length << ',' << e.velocity;
+            if (e.lvlMode != lvlNone) s << ',' << e.lvlMode << ',' << e.lvlStep;
+            s << ';';
+        }
         return s;
     }
     void fromString (const juce::String& s)
@@ -189,8 +207,9 @@ struct SequenceData
         for (auto& tok : juce::StringArray::fromTokens (s, ";", ""))
         {
             auto f = juce::StringArray::fromTokens (tok, ",", "");
-            if (f.size() != 4) continue;
+            if (f.size() != 4 && f.size() != 6) continue;
             NoteEvent e { juce::jlimit (0, numPads - 1, f[0].getIntValue()), std::max (0, f[1].getIntValue()), std::max (1, f[2].getIntValue()), juce::jlimit (1, 127, f[3].getIntValue()) };
+            if (f.size() == 6) { e.lvlMode = juce::jlimit (0, 3, f[4].getIntValue()); e.lvlStep = juce::jlimit (0, 15, f[5].getIntValue()); }
             events.push_back (e);
         }
     }
@@ -363,5 +382,149 @@ inline juce::StringArray tagsFor (const juce::String& path)
     add ("00s", { "2000s", "00s", "2001", "2002", "2003", "2004", "2005", "2006", "2007", "2008" });
     add ("Loops", { "loop", "bpm" });
     return t;
+}
+
+// ---------------------------------------------------------------- MPC drum programs (.xpm)
+/** Reads the start of a file to see if it's an MPC drum program (cheap: the type is near the top). */
+inline bool isMpcDrumProgram (const juce::File& f)
+{
+    if (! f.hasFileExtension ("xpm")) return false;
+    juce::FileInputStream in (f);
+    if (! in.openedOk()) return false;
+    juce::MemoryBlock mb; in.readIntoMemoryBlock (mb, 4096);
+    return mb.toString().contains ("<Program type=\"Drum\"");
+}
+
+/** "SoulfulHouse-Kit-Expand" -> { "Expand", "SoulfulHouse" }; other names are kept whole. */
+inline std::pair<juce::String, juce::String> mpcProgramTitle (const juce::String& fileName)
+{
+    const auto n = juce::File (fileName).getFileNameWithoutExtension();
+    if (n.containsIgnoreCase ("-Kit-"))
+    {
+        const int i = n.indexOfIgnoreCase ("-Kit-");
+        return { n.substring (i + 5).trim(), n.substring (0, i).trim() };
+    }
+    return { n, {} };
+}
+
+/** "SoulfulHouse" -> "Soulful House", "UKHouse" -> "UK House", "HipHop" -> "Hip Hop" */
+inline juce::String spacedGenre (const juce::String& g)
+{
+    juce::String out;
+    for (int i = 0; i < g.length(); ++i)
+    {
+        const auto c = g[i];
+        if (i > 0 && juce::CharacterFunctions::isUpperCase (c) && juce::CharacterFunctions::isLowerCase (g[i - 1])) out << ' ';
+        out << juce::String::charToString (c);
+    }
+    return out;
+}
+
+/** "com.akaipro.mpc.expansion.golddust" -> "Gold Dust" */
+inline juce::String mpcExpansionName (const juce::File& folder)
+{
+    const auto id = folder.getFileName();
+    static const std::pair<const char*, const char*> known[] {
+        { "mpcbeatsproducerkits", "MPC Beats Producer Kits" }, { "golddust", "Gold Dust" },
+        { "mpcbeatsmsxsoulfulexperienceexpansion", "MSX Soulful Experience" }, { "nitelifeaudiompcbeatsedition", "Nitelife Audio" },
+        { "laniakeasoundstrapsoulandrnbmpcbeatsedition", "Laniakea TrapSoul and RnB" }, { "mpcfactorykits", "MPC Factory Kits" },
+        { "f9instrumentsbeatsedition", "F9 Instruments" }, { "f9essential808mpcbeatsedition", "F9 Essential 808" },
+        { "f9essentialsynthbassmpcbeatsedition", "F9 Essential Synth Bass" }, { "mpcstudiodemosandtemplates", "MPC Studio Demos" } };
+    if (id.startsWithIgnoreCase ("com.akaipro.mpc.expansion."))
+    {
+        const auto rest = id.fromFirstOccurrenceOf ("com.akaipro.mpc.expansion.", false, true);
+        for (auto& [k, v] : known) if (rest.equalsIgnoreCase (k)) return v;
+        return rest;
+    }
+    return id;
+}
+
+/** Finds an MPC layer's sample next to its program: "<SampleName>.wav" (any case), else anywhere below that folder. */
+inline juce::File findMpcSample (const juce::File& dir, const juce::String& sampleName, const juce::String& sampleFile,
+                                 std::map<juce::String, juce::File>& index, bool& deepIndexed)
+{
+    if (sampleFile.isNotEmpty())
+    {
+        const auto f = juce::File::isAbsolutePath (sampleFile) ? juce::File (sampleFile) : dir.getChildFile (sampleFile);
+        if (f.existsAsFile()) return f;
+    }
+    auto addAll = [&] (bool recursive)
+    {
+        for (const auto& e : juce::RangedDirectoryIterator (dir, recursive, "*", juce::File::findFiles))
+            if (isAudioFile (e.getFile().getFileName()))
+            {
+                const auto k = e.getFile().getFileNameWithoutExtension().toLowerCase();
+                if (index.find (k) == index.end()) index[k] = e.getFile();
+            }
+    };
+    if (index.empty()) addAll (false);
+    const auto key = sampleName.toLowerCase();
+    if (auto it = index.find (key); it != index.end()) return it->second;
+    if (! deepIndexed) { deepIndexed = true; addAll (true); if (auto it = index.find (key); it != index.end()) return it->second; }
+    return {};
+}
+
+/** Loads an MPC drum program: MPC pad n (A01..H16) becomes Vega pad n, with the sample of its loudest layer
+    and the program's level, pan, tune, filter, one-shot and mute groups. Returns how many pads got a sample. */
+inline int loadMpcProgram (const juce::File& xpm, std::array<PadSound, numPads>& pads, juce::String& programName)
+{
+    auto xml = juce::XmlDocument::parse (xpm);
+    if (xml == nullptr) return 0;
+    auto* prog = xml->getChildByName ("Program");
+    if (prog == nullptr || ! prog->getStringAttribute ("type").equalsIgnoreCase ("Drum")) return 0;
+    programName = prog->getChildElementAllSubText ("ProgramName", {}).trim();
+    if (programName.isEmpty()) programName = xpm.getFileNameWithoutExtension();
+    auto* insts = prog->getChildByName ("Instruments");
+    if (insts == nullptr) return 0;
+
+    for (auto& p : pads) { p = PadSound {}; p.source = srcSample; p.level = 0.8f; p.decay = 1.0f; p.tone = 1.0f; }
+    const auto dir = xpm.getParentDirectory();
+    std::map<juce::String, juce::File> index; bool deep = false;
+    std::map<int, int> chokeFor;      // MPC mute group -> Vega choke group 1..8
+    int loaded = 0;
+    auto num = [] (const juce::XmlElement* e, const char* tag, double def) { auto t = e->getChildElementAllSubText (tag, {}); return t.isEmpty() ? def : t.getDoubleValue(); };
+    auto yes = [] (const juce::XmlElement* e, const char* tag) { return e->getChildElementAllSubText (tag, {}).trim().equalsIgnoreCase ("True"); };
+
+    for (auto* inst : insts->getChildWithTagNameIterator ("Instrument"))
+    {
+        const int padIndex = inst->getIntAttribute ("number", 0) - 1;     // MPC instruments count from 1 = pad A01
+        if (padIndex < 0 || padIndex >= numPads) continue;
+        auto* layers = inst->getChildByName ("Layers");
+        if (layers == nullptr) continue;
+        const juce::XmlElement* best = nullptr; int bestVel = -1;
+        for (auto* l : layers->getChildWithTagNameIterator ("Layer"))
+        {
+            if (l->getChildElementAllSubText ("SampleName", {}).trim().isEmpty()) continue;
+            if (l->getChildByName ("Active") != nullptr && ! yes (l, "Active")) continue;
+            const int ve = (int) num (l, "VelEnd", 127);
+            if (ve > bestVel) { bestVel = ve; best = l; }
+        }
+        if (best == nullptr) continue;
+        const auto sampleName = best->getChildElementAllSubText ("SampleName", {}).trim();
+        const auto file = findMpcSample (dir, sampleName, best->getChildElementAllSubText ("SampleFile", {}).trim(), index, deep);
+        if (! file.existsAsFile()) continue;
+
+        auto& p = pads[(size_t) padIndex];
+        p.source = srcSample; p.samplePath = file.getFullPathName();
+        // "SoulfulHouse-Kick-SH Kick 27" -> "SH Kick 27"
+        auto shortName = sampleName;
+        if (shortName.containsChar ('-')) { auto rest = shortName.fromFirstOccurrenceOf ("-", false, false); if (rest.containsChar ('-')) shortName = rest.fromFirstOccurrenceOf ("-", false, false).trim(); }
+        p.name = shortName;
+        p.level = (float) juce::jlimit (0.0, 1.0, num (inst, "Volume", 0.708) * num (best, "Volume", 1.0) / 0.708 * 0.75);   // MPC's -3 dB default = Vega's 75%
+        p.pan = (float) juce::jlimit (-1.0, 1.0, (num (inst, "Pan", 0.5) - 0.5) * 2.0 + (num (best, "Pan", 0.5) - 0.5) * 2.0);
+        p.tune = (float) juce::jlimit (-24.0, 24.0, num (inst, "TuneCoarse", 0) + num (inst, "TuneFine", 0) / 100.0
+                                                  + num (best, "TuneCoarse", 0) + num (best, "TuneFine", 0) / 100.0 + num (best, "Pitch", 0));
+        const double cutoff = num (inst, "Cutoff", 1.0); const int ftype = (int) num (inst, "FilterType", 0);
+        p.tone = (ftype != 0 && cutoff < 0.99) ? (float) juce::jlimit (0.05, 1.0, cutoff) : 1.0f;
+        p.decay = 1.0f;
+        p.oneShot = inst->getChildByName ("OneShot") == nullptr || yes (inst, "OneShot");
+        if (const int g = (int) num (inst, "MuteGroup", 0); g > 0)
+        {
+            if (chokeFor.find (g) == chokeFor.end() && (int) chokeFor.size() < 8) chokeFor[g] = (int) chokeFor.size() + 1;
+            if (auto it = chokeFor.find (g); it != chokeFor.end()) p.choke = it->second;
+        }
+        ++loaded;
+    }
+    return loaded;
 }
 } // namespace vdr
