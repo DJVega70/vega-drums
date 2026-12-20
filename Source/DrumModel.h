@@ -162,8 +162,8 @@ inline void makeKit (int kit, std::array<PadSound, numPads>& pads)
             break;
         case 17:   // Afro Soul 2006: bongos and congas up front, Rhodes m11, pad, vocal aahs, bass
             row (0, srcRhodes, chMin11); row (1, srcSoulPad, chMin9); row (2, srcVocal, chMin7); row (3, srcSoulBass, chSingle);
-            drum (2, srcSoulClap, 0.75f); drum (6, srcBongoLo, 0.8f); drum (7, srcBongoHi, 0.8f); drum (15, srcSnap);
-            pads[11].level = pads[12].level = 0.85f; pads[10].level = 0.55f; pads[0].level = 0.95f;
+            drum (2, srcSoulClap, 0.72f); drum (6, srcBongoLo, 0.68f); drum (7, srcBongoHi, 0.68f); drum (15, srcSnap);
+            pads[11].level = pads[12].level = 0.72f; pads[10].level = 0.5f; pads[0].level = 0.9f;
             break;
         default: break;
     }
